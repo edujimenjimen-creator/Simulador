@@ -28,6 +28,7 @@ COLUMNAS = [
     "Origen"
 ]
 
+
 # ==========================================================
 # BASE DE DATOS
 # ==========================================================
@@ -37,8 +38,10 @@ def conectar():
 
 
 def crear_base_datos():
+
     with closing(conectar()) as conn:
         with conn:
+
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS servicios (
                     fecha TEXT PRIMARY KEY,
@@ -98,6 +101,7 @@ def crear_base_datos():
 
 @st.cache_data(ttl=30)
 def obtener_todos_los_servicios():
+
     with closing(conectar()) as conn:
         filas = conn.execute("""
             SELECT fecha, picks
@@ -113,12 +117,17 @@ def obtener_todos_los_servicios():
 
 
 def obtener_servicio(fecha):
-    return obtener_todos_los_servicios().get(fecha, 0)
+
+    return obtener_todos_los_servicios().get(
+        fecha, 0
+    )
 
 
 def guardar_servicio(fecha, picks):
+
     with closing(conectar()) as conn:
         with conn:
+
             conn.execute("""
                 INSERT INTO servicios (fecha, picks)
                 VALUES (?, ?)
@@ -130,6 +139,7 @@ def guardar_servicio(fecha, picks):
 
 
 def obtener_configuracion(clave, defecto):
+
     with closing(conectar()) as conn:
         fila = conn.execute(
             "SELECT valor FROM configuracion WHERE clave=?",
@@ -140,8 +150,10 @@ def obtener_configuracion(clave, defecto):
 
 
 def guardar_configuracion(clave, valor):
+
     with closing(conectar()) as conn:
         with conn:
+
             conn.execute("""
                 INSERT INTO configuracion (clave, valor)
                 VALUES (?, ?)
@@ -151,6 +163,7 @@ def guardar_configuracion(clave, valor):
 
 
 def obtener_ajustes():
+
     with closing(conectar()) as conn:
         filas = conn.execute("""
             SELECT fecha_hora, fecha_servicio, pendientes
@@ -164,6 +177,7 @@ def obtener_ajustes():
 
 
 def obtener_congelados():
+
     with closing(conectar()) as conn:
         return conn.execute("""
             SELECT fecha_hora, fecha_servicio,
@@ -178,16 +192,34 @@ def obtener_congelados():
 # ==========================================================
 
 def normalizar_numero_ocr(texto):
-    texto = str(texto).strip().replace(" ", "")
+    """
+    Convierte valores reconocidos por OCR a picks enteros.
+
+    Ejemplos:
+    10.826,00 -> 10826
+    10826,00  -> 10826
+    2.652,00  -> 2652
+    7.236,00  -> 7236
+    120,00    -> 120
+
+    Los dos decimales finales representan céntimos
+    o decimales del formato de la aplicación y se eliminan.
+    """
+
+    texto = str(texto).strip()
+    texto = texto.replace(" ", "")
     texto = re.sub(r"[^0-9,.-]", "", texto)
 
     if not texto:
         return None
 
-    if "," in texto:
-        texto = texto.split(",")[0]
+    # Eliminar los dos decimales finales.
+    if re.search(r"[,.]\d{2}$", texto):
+        texto = texto[:-3]
 
+    # Eliminar separadores de miles.
     texto = texto.replace(".", "")
+    texto = texto.replace(",", "")
 
     try:
         return max(0, int(texto))
@@ -196,7 +228,9 @@ def normalizar_numero_ocr(texto):
 
 
 def extraer_programacion_captura(archivo):
+
     imagen = Image.open(archivo).convert("RGB")
+
     imagen = imagen.resize(
         (imagen.width * 2, imagen.height * 2)
     )
@@ -219,11 +253,15 @@ def extraer_programacion_captura(archivo):
     ].copy()
 
     um_tokens = cabecera[
-        cabecera["text"].str.upper().str.fullmatch(r"UM|#UM|#")
+        cabecera["text"].str.upper().str.fullmatch(
+            r"UM|#UM|#"
+        )
     ]
 
     open_tokens = cabecera[
-        cabecera["text"].str.upper().str.fullmatch(r"OPEN|0PEN")
+        cabecera["text"].str.upper().str.fullmatch(
+            r"OPEN|0PEN"
+        )
     ]
 
     if um_tokens.empty or open_tokens.empty:
@@ -236,21 +274,30 @@ def extraer_programacion_captura(archivo):
 
     for _, u in um_tokens.iterrows():
         for _, o in open_tokens.iterrows():
-            distancia = abs(int(u["left"]) - int(o["left"]))
+
+            distancia = abs(
+                int(u["left"]) - int(o["left"])
+            )
 
             if distancia < gris.width * 0.12:
+
                 centro = (
-                    int(u["left"]) + int(o["left"])
+                    int(u["left"]) +
+                    int(o["left"])
                 ) / 2
 
                 pares.append((distancia, centro))
 
     if not pares:
         raise ValueError(
-            "No he podido localizar con seguridad la columna UM Open."
+            "No he podido localizar con seguridad "
+            "la columna UM Open."
         )
 
-    x_um = min(pares, key=lambda x: x[0])[1]
+    x_um = min(
+        pares,
+        key=lambda x: x[0]
+    )[1]
 
     filas = []
 
@@ -258,8 +305,12 @@ def extraer_programacion_captura(archivo):
         ["block_num", "par_num", "line_num"],
         sort=False
     ):
+
         tokens = grupo.sort_values("left")
-        texto_linea = " ".join(tokens["text"].tolist())
+
+        texto_linea = " ".join(
+            tokens["text"].tolist()
+        )
 
         m = re.search(
             r"(\d{1,2})/(\d{1,2})/(\d{4})",
@@ -296,12 +347,15 @@ def extraer_programacion_captura(archivo):
         numericos = []
 
         for _, tok in tokens.iterrows():
+
             txt = tok["text"].replace(" ", "")
 
             if re.fullmatch(r"[0-9][0-9.,]*", txt):
+
                 valor = normalizar_numero_ocr(txt)
 
                 if valor is not None:
+
                     centro = (
                         int(tok["left"]) +
                         int(tok["width"]) / 2
@@ -357,6 +411,7 @@ def extraer_programacion_captura(archivo):
 
 
 def guardar_programacion_importada(df):
+
     if df is None or df.empty:
         return []
 
@@ -372,15 +427,14 @@ def guardar_programacion_importada(df):
         with conn:
 
             for fecha in fechas:
-                conn.execute(
-                    """
+
+                conn.execute("""
                     DELETE FROM programacion_horaria
                     WHERE fecha_servicio=?
-                    """,
-                    (fecha,)
-                )
+                """, (fecha,))
 
             for _, fila in df.iterrows():
+
                 conn.execute("""
                     INSERT INTO programacion_horaria (
                         fecha_hora,
@@ -410,6 +464,7 @@ def guardar_programacion_importada(df):
             )
 
             for fecha, total in totales.items():
+
                 conn.execute("""
                     INSERT INTO servicios (fecha, picks)
                     VALUES (?, ?)
@@ -423,7 +478,9 @@ def guardar_programacion_importada(df):
 
 
 def obtener_programacion_horaria():
+
     with closing(conectar()) as conn:
+
         filas = conn.execute("""
             SELECT fecha_hora, fecha_servicio,
                    hora, picks_open, actualizado
@@ -448,12 +505,15 @@ def obtener_programacion_horaria():
 # ==========================================================
 
 def guardar_filas_congeladas(filas):
+
     if filas is None or filas.empty:
         return
 
     with closing(conectar()) as conn:
         with conn:
+
             for _, fila in filas.iterrows():
+
                 momento = fila["Fecha y hora"]
 
                 if isinstance(momento, str):
@@ -494,6 +554,7 @@ def guardar_filas_congeladas(filas):
 
 
 def congelar_hasta_ultimo_manual():
+
     plan = st.session_state.get("plan_actual")
     ajustes = obtener_ajustes()
 
@@ -518,6 +579,7 @@ def congelar_hasta_ultimo_manual():
 
 
 def guardar_productividad():
+
     congelar_hasta_ultimo_manual()
 
     guardar_configuracion(
@@ -533,6 +595,7 @@ def guardar_productividad():
 # ==========================================================
 
 def guardar_ediciones(editor_key):
+
     cambios = st.session_state.get(
         editor_key, {}
     ).get("edited_rows", {})
@@ -546,9 +609,11 @@ def guardar_ediciones(editor_key):
     )
 
     plan_anterior = st.session_state.get("plan_actual")
+
     ediciones = []
 
     for indice, valores in cambios.items():
+
         if "Picks restantes" not in valores:
             continue
 
@@ -569,6 +634,7 @@ def guardar_ediciones(editor_key):
         ))
 
     if ediciones:
+
         ediciones.sort(key=lambda x: x[0])
 
         fecha_hora, fecha_servicio, pendientes = ediciones[0]
@@ -579,6 +645,7 @@ def guardar_ediciones(editor_key):
         )
 
         if plan_anterior is not None and not plan_anterior.empty:
+
             prefijo = plan_anterior[
                 plan_anterior["Fecha y hora"] < corte
             ].copy()
@@ -587,6 +654,7 @@ def guardar_ediciones(editor_key):
 
         with closing(conectar()) as conn:
             with conn:
+
                 conn.execute("""
                     DELETE FROM planificacion_congelada
                     WHERE fecha_hora >= ?
@@ -618,6 +686,7 @@ def guardar_ediciones(editor_key):
 # ==========================================================
 
 def siguiente_servicio(fecha_actual, servicios):
+
     fechas = [
         date.fromisoformat(fecha)
         for fecha, picks in servicios.items()
@@ -633,6 +702,7 @@ def siguiente_servicio(fecha_actual, servicios):
 # ==========================================================
 
 def dentro_del_paron_semanal(momento):
+
     hora = momento.time()
 
     if momento.weekday() == 5 and hora >= time(22, 0):
@@ -645,6 +715,7 @@ def dentro_del_paron_semanal(momento):
 
 
 def siguiente_reapertura(momento):
+
     dias_hasta_domingo = (6 - momento.weekday()) % 7
 
     domingo = momento.date() + timedelta(
@@ -667,6 +738,7 @@ def siguiente_reapertura(momento):
 # ==========================================================
 
 def calcular_margen(momento_fin, dia_servicio):
+
     hora_limite = datetime.combine(
         dia_servicio,
         time(20, 0)
@@ -703,6 +775,7 @@ def calcular_planificacion(
     servicio_inicial,
     productividad
 ):
+
     servicios = obtener_todos_los_servicios()
     ajustes = obtener_ajustes()
     congelados = obtener_congelados()
@@ -710,18 +783,15 @@ def calcular_planificacion(
     registros = {}
 
     def obtener_picks(fecha):
+
         return float(
             servicios.get(fecha.isoformat(), 0)
         )
 
-    def agregar(
-        momento,
-        servicio,
-        saldo,
-        estado,
-        origen=AUTO
-    ):
+    def agregar(momento, servicio, saldo, estado, origen=AUTO):
+
         if inicio <= momento <= final:
+
             clave = (
                 momento,
                 servicio.isoformat(),
@@ -732,6 +802,7 @@ def calcular_planificacion(
             picks_restantes = max(0, int(round(saldo)))
 
             if picks_iniciales > 0:
+
                 porcentaje_completado = (
                     (picks_iniciales - picks_restantes)
                     / picks_iniciales
@@ -741,15 +812,20 @@ def calcular_planificacion(
                     0.0,
                     min(100.0, porcentaje_completado)
                 )
+
             else:
+
                 porcentaje_completado = 0.0
 
             if estado == "Fin de servicio":
+
                 margen = calcular_margen(
                     momento,
                     servicio
                 )
+
             else:
+
                 margen = ""
 
             registros[clave] = {
@@ -765,27 +841,27 @@ def calcular_planificacion(
             }
 
     # Filtrar ajustes anteriores a la fecha seleccionada.
+
     ajustes_validos = {}
 
     for (hora_txt, servicio_txt), pendientes in ajustes.items():
+
         fecha_ajuste = date.fromisoformat(servicio_txt)
 
         if fecha_ajuste >= servicio_inicial:
+
             ajustes_validos[(hora_txt, servicio_txt)] = pendientes
 
     # Recuperar filas congeladas.
+
     congelados_validos = []
 
-    for (
-        momento_txt,
-        servicio_txt,
-        pendientes,
-        estado,
-        origen
-    ) in congelados:
+    for momento_txt, servicio_txt, pendientes, estado, origen in congelados:
+
         fecha_congelada = date.fromisoformat(servicio_txt)
 
         if fecha_congelada >= servicio_inicial:
+
             congelados_validos.append((
                 momento_txt,
                 servicio_txt,
@@ -795,9 +871,11 @@ def calcular_planificacion(
             ))
 
     # Identificar el último ajuste manual.
+
     ancla = None
 
     if ajustes_validos:
+
         clave_ancla = max(
             ajustes_validos.keys(),
             key=lambda x: x[0]
@@ -815,7 +893,9 @@ def calcular_planificacion(
         )
 
     # Recuperar filas congeladas anteriores al ancla.
+
     if ancla:
+
         corte = ancla[0]
 
         for (
@@ -825,12 +905,14 @@ def calcular_planificacion(
             estado,
             origen
         ) in congelados_validos:
+
             momento = datetime.strptime(
                 momento_txt,
                 "%Y-%m-%d %H:%M:%S"
             )
 
             if momento <= corte:
+
                 agregar(
                     momento,
                     date.fromisoformat(servicio_txt),
@@ -840,11 +922,13 @@ def calcular_planificacion(
                 )
 
     # Punto de partida.
+
     if (
         ancla
         and ancla[1] == servicio_inicial
         and inicio <= ancla[0] <= final
     ):
+
         cursor, dia_servicio, saldo = ancla
 
         agregar(
@@ -858,23 +942,30 @@ def calcular_planificacion(
         iniciado = True
 
     else:
+
         cursor = inicio
         dia_servicio = servicio_inicial
         saldo = obtener_picks(dia_servicio)
+
         iniciado = False
 
     # Motor de cálculo.
+
     eventos = 0
     limite_eventos = 20000
 
     while cursor <= final and eventos < limite_eventos:
+
         eventos += 1
 
         # Parón semanal: sábado 22:00 -> domingo 22:00.
+
         if dentro_del_paron_semanal(cursor):
+
             cursor = siguiente_reapertura(cursor)
 
             if iniciado and cursor <= final:
+
                 agregar(
                     cursor,
                     dia_servicio,
@@ -887,7 +978,9 @@ def calcular_planificacion(
                 break
 
         if not iniciado:
+
             if saldo <= 0:
+
                 siguiente = siguiente_servicio(
                     dia_servicio,
                     servicios
@@ -945,7 +1038,9 @@ def calcular_planificacion(
         cursor = siguiente
 
         # Fin del servicio.
+
         if saldo <= 0.000001:
+
             saldo = 0.0
 
             agregar(
@@ -969,6 +1064,7 @@ def calcular_planificacion(
             iniciado = False
 
         else:
+
             clave = (
                 cursor.strftime("%Y-%m-%d %H:%M:%S"),
                 dia_servicio.isoformat()
@@ -977,6 +1073,7 @@ def calcular_planificacion(
             origen = AUTO
 
             if clave in ajustes_validos:
+
                 saldo = float(
                     ajustes_validos[clave]
                 )
@@ -992,12 +1089,14 @@ def calcular_planificacion(
             )
 
     # Tabla final.
+
     df = pd.DataFrame(
         list(registros.values()),
         columns=COLUMNAS
     )
 
     if not df.empty:
+
         df = df.sort_values(
             ["Fecha y hora", "Estado"],
             ascending=[True, True]
@@ -1013,6 +1112,7 @@ def calcular_planificacion(
 crear_base_datos()
 
 if "semana" not in st.session_state:
+
     hoy = date.today()
 
     st.session_state.semana = (
@@ -1023,6 +1123,7 @@ if "version_tabla" not in st.session_state:
     st.session_state.version_tabla = 0
 
 if "productividad" not in st.session_state:
+
     st.session_state.productividad = obtener_configuracion(
         "productividad",
         3500
@@ -1088,9 +1189,11 @@ archivo_captura = st.file_uploader(
 )
 
 if archivo_captura is not None:
+
     col_img, col_ocr = st.columns([1, 1])
 
     with col_img:
+
         st.image(
             archivo_captura,
             caption="Captura seleccionada",
@@ -1098,12 +1201,15 @@ if archivo_captura is not None:
         )
 
     with col_ocr:
+
         if st.button(
             "🔎 Leer captura",
             type="primary",
             key="leer_captura"
         ):
+
             try:
+
                 archivo_captura.seek(0)
 
                 reconocidos = extraer_programacion_captura(
@@ -1119,11 +1225,14 @@ if archivo_captura is not None:
                 )
 
             except Exception as error:
+
                 st.error(
                     f"No se ha podido leer la captura: {error}"
                 )
 
+
 if "programacion_reconocida" in st.session_state:
+
     st.markdown("#### Revisa los datos reconocidos")
 
     st.info(
@@ -1188,12 +1297,15 @@ if "programacion_reconocida" in st.session_state:
     col_guardar, col_cancelar = st.columns([1, 1])
 
     with col_guardar:
+
         if st.button(
             "✅ Confirmar e importar",
             type="primary",
             key="confirmar_importacion"
         ):
+
             try:
+
                 editada = editada.copy()
 
                 editada["Picks UM Open"] = pd.to_numeric(
@@ -1205,11 +1317,14 @@ if "programacion_reconocida" in st.session_state:
                     editada
                 )
 
-                # Actualizar también los controles manuales del lateral.
+                # Actualizar controles manuales del lateral.
+
                 for fecha in fechas_importadas:
+
                     clave = f"servicio_{fecha}"
 
                     if clave in st.session_state:
+
                         total = int(
                             editada.loc[
                                 editada["Día de servicio"] == fecha,
@@ -1233,15 +1348,18 @@ if "programacion_reconocida" in st.session_state:
                 st.rerun()
 
             except Exception as error:
+
                 st.error(
                     f"No se pudo guardar la importación: {error}"
                 )
 
     with col_cancelar:
+
         if st.button(
             "Cancelar importación",
             key="cancelar_importacion"
         ):
+
             del st.session_state[
                 "programacion_reconocida"
             ]
@@ -1253,11 +1371,17 @@ with st.expander(
     "📅 Ver programación horaria guardada",
     expanded=False
 ):
+
     programacion_guardada = obtener_programacion_horaria()
 
     if programacion_guardada.empty:
-        st.caption("Todavía no hay capturas importadas.")
+
+        st.caption(
+            "Todavía no hay capturas importadas."
+        )
+
     else:
+
         st.dataframe(
             programacion_guardada,
             use_container_width=True,
@@ -1301,13 +1425,18 @@ with st.sidebar.expander(
     "📋 PICKS POR SERVICIO",
     expanded=False
 ):
-    st.caption("Introduce los picks de cada fecha.")
+
+    st.caption(
+        "Introduce los picks de cada fecha."
+    )
 
     for dia in dias:
+
         fecha_iso = dia.isoformat()
         clave = f"servicio_{fecha_iso}"
 
         if clave not in st.session_state:
+
             st.session_state[clave] = obtener_servicio(
                 fecha_iso
             )
@@ -1364,6 +1493,7 @@ st.markdown(
 col1, col2, col3, col4, col5 = st.columns(5)
 
 with col1:
+
     fecha_inicio = st.date_input(
         "Fecha inicio",
         value=date.today(),
@@ -1372,6 +1502,7 @@ with col1:
     )
 
 with col2:
+
     hora_inicio = st.time_input(
         "Hora inicio",
         value=time(22, 0),
@@ -1379,6 +1510,7 @@ with col2:
     )
 
 with col3:
+
     fecha_final = st.date_input(
         "Fecha fin",
         value=date.today() + timedelta(days=7),
@@ -1387,6 +1519,7 @@ with col3:
     )
 
 with col4:
+
     hora_final = st.time_input(
         "Hora fin",
         value=time(23, 0),
@@ -1394,6 +1527,7 @@ with col4:
     )
 
 with col5:
+
     servicio_inicial = st.date_input(
         "Fecha de servicio inicial",
         value=date.fromisoformat(
@@ -1425,6 +1559,7 @@ final = datetime.combine(
 )
 
 if inicio >= final:
+
     st.error(
         "La fecha y hora final deben ser posteriores "
         "a la fecha y hora inicial."
@@ -1433,6 +1568,7 @@ if inicio >= final:
 elif obtener_servicio(
     servicio_inicial.isoformat()
 ) <= 0:
+
     st.warning(
         f"No hay picks registrados para el día "
         f"{servicio_inicial.strftime('%d/%m/%Y')}. "
@@ -1441,6 +1577,7 @@ elif obtener_servicio(
     )
 
 else:
+
     tabla = calcular_planificacion(
         inicio,
         final,
@@ -1449,12 +1586,14 @@ else:
     )
 
     if tabla.empty:
+
         st.warning(
             "No hay servicios con picks para calcular "
             "en el intervalo seleccionado."
         )
 
     else:
+
         st.session_state["plan_actual"] = tabla.copy(
             deep=True
         )
@@ -1462,6 +1601,7 @@ else:
         referencias = []
 
         for _, fila in tabla.iterrows():
+
             referencias.append({
                 "fecha_hora": fila["Fecha y hora"].strftime(
                     "%Y-%m-%d %H:%M:%S"
@@ -1495,10 +1635,13 @@ else:
         }
 
         def colorear_filas(fila):
+
             if fila["Estado"] == "Fin de servicio":
                 color = "#d9f2df"
+
             elif fila["Estado"] == "Inicio de servicio":
                 color = "#dceeff"
+
             else:
                 color = "transparent"
 
@@ -1508,6 +1651,7 @@ else:
             ]
 
         def colorear_picks(columna):
+
             return [
                 "color:#d00000;font-weight:bold;"
                 if i in manual_indices
@@ -1516,20 +1660,27 @@ else:
             ]
 
         def colorear_margen(columna):
+
             estilos = []
 
             for valor in columna:
+
                 if isinstance(valor, str) and valor.startswith("+"):
+
                     estilos.append(
                         "background-color:#e8f5e9;"
                         "color:#246b35;font-weight:bold;"
                     )
+
                 elif isinstance(valor, str) and valor.startswith("-"):
+
                     estilos.append(
                         "background-color:#fdeaea;"
                         "color:#a83232;font-weight:bold;"
                     )
+
                 else:
+
                     estilos.append("")
 
             return estilos
@@ -1563,14 +1714,17 @@ else:
                 "Origen"
             ],
             column_config={
+
                 "Fecha y hora": st.column_config.TextColumn(
                     "Fecha y hora",
                     width="medium"
                 ),
+
                 "Día de servicio": st.column_config.TextColumn(
                     "Día de servicio",
                     width="small"
                 ),
+
                 "Picks restantes": st.column_config.NumberColumn(
                     "Picks restantes",
                     min_value=0,
@@ -1579,6 +1733,7 @@ else:
                     format="%d",
                     width="small"
                 ),
+
                 "Servicio completado (%)": st.column_config.NumberColumn(
                     "Servicio completado (%)",
                     format="%.1f%%",
@@ -1588,6 +1743,7 @@ else:
                         "los picks iniciales de ese servicio."
                     )
                 ),
+
                 "Margen hasta las 20:00": st.column_config.TextColumn(
                     "Margen hasta las 20:00",
                     width="small",
@@ -1596,10 +1752,12 @@ else:
                         "a las 20:00 del día de servicio."
                     )
                 ),
+
                 "Estado": st.column_config.TextColumn(
                     "Estado",
                     width="small"
                 ),
+
                 "Origen": st.column_config.TextColumn(
                     "Origen",
                     width="small"
