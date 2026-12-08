@@ -2,11 +2,14 @@
 import streamlit as st
 import sqlite3
 import pandas as pd
-import re
-from PIL import Image, ImageOps, ImageEnhance
-import pytesseract
+
 from datetime import date, datetime, time, timedelta
 from contextlib import closing
+
+
+# ==========================================================
+# CONFIGURACIÓN
+# ==========================================================
 
 st.set_page_config(
     page_title="Gestión de Almacén",
@@ -73,16 +76,6 @@ def crear_base_datos():
                     estado TEXT NOT NULL,
                     origen TEXT NOT NULL,
                     PRIMARY KEY (fecha_hora, fecha_servicio, estado)
-                )
-            """)
-
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS programacion_horaria (
-                    fecha_hora TEXT PRIMARY KEY,
-                    fecha_servicio TEXT NOT NULL,
-                    hora TEXT NOT NULL,
-                    picks_open INTEGER NOT NULL,
-                    actualizado TEXT NOT NULL
                 )
             """)
 
@@ -185,319 +178,6 @@ def obtener_congelados():
             FROM planificacion_congelada
             ORDER BY fecha_hora
         """).fetchall()
-
-
-# ==========================================================
-# IMPORTACIÓN DE CAPTURAS
-# ==========================================================
-
-def normalizar_numero_ocr(texto):
-    """
-    Convierte valores reconocidos por OCR a picks enteros.
-
-    Ejemplos:
-    10.826,00 -> 10826
-    10826,00  -> 10826
-    2.652,00  -> 2652
-    7.236,00  -> 7236
-    120,00    -> 120
-
-    Los dos decimales finales representan céntimos
-    o decimales del formato de la aplicación y se eliminan.
-    """
-
-    texto = str(texto).strip()
-    texto = texto.replace(" ", "")
-    texto = re.sub(r"[^0-9,.-]", "", texto)
-
-    if not texto:
-        return None
-
-    # Eliminar los dos decimales finales.
-    if re.search(r"[,.]\d{2}$", texto):
-        texto = texto[:-3]
-
-    # Eliminar separadores de miles.
-    texto = texto.replace(".", "")
-    texto = texto.replace(",", "")
-
-    try:
-        return max(0, int(texto))
-    except ValueError:
-        return None
-
-
-def extraer_programacion_captura(archivo):
-
-    imagen = Image.open(archivo).convert("RGB")
-
-    imagen = imagen.resize(
-        (imagen.width * 2, imagen.height * 2)
-    )
-
-    gris = ImageOps.grayscale(imagen)
-    gris = ImageEnhance.Contrast(gris).enhance(1.8)
-
-    datos = pytesseract.image_to_data(
-        gris,
-        config="--oem 3 --psm 6",
-        output_type=pytesseract.Output.DATAFRAME
-    )
-
-    datos = datos.dropna(subset=["text"])
-    datos["text"] = datos["text"].astype(str).str.strip()
-    datos = datos[datos["text"] != ""]
-
-    cabecera = datos[
-        datos["top"] < gris.height * 0.30
-    ].copy()
-
-    um_tokens = cabecera[
-        cabecera["text"].str.upper().str.fullmatch(
-            r"UM|#UM|#"
-        )
-    ]
-
-    open_tokens = cabecera[
-        cabecera["text"].str.upper().str.fullmatch(
-            r"OPEN|0PEN"
-        )
-    ]
-
-    if um_tokens.empty or open_tokens.empty:
-        raise ValueError(
-            "No encuentro el encabezado UM Open. "
-            "Comprueba que la captura incluya los títulos."
-        )
-
-    pares = []
-
-    for _, u in um_tokens.iterrows():
-        for _, o in open_tokens.iterrows():
-
-            distancia = abs(
-                int(u["left"]) - int(o["left"])
-            )
-
-            if distancia < gris.width * 0.12:
-
-                centro = (
-                    int(u["left"]) +
-                    int(o["left"])
-                ) / 2
-
-                pares.append((distancia, centro))
-
-    if not pares:
-        raise ValueError(
-            "No he podido localizar con seguridad "
-            "la columna UM Open."
-        )
-
-    x_um = min(
-        pares,
-        key=lambda x: x[0]
-    )[1]
-
-    filas = []
-
-    for _, grupo in datos.groupby(
-        ["block_num", "par_num", "line_num"],
-        sort=False
-    ):
-
-        tokens = grupo.sort_values("left")
-
-        texto_linea = " ".join(
-            tokens["text"].tolist()
-        )
-
-        m = re.search(
-            r"(\d{1,2})/(\d{1,2})/(\d{4})",
-            texto_linea
-        )
-
-        if not m:
-            continue
-
-        try:
-            dia = date(
-                int(m.group(3)),
-                int(m.group(2)),
-                int(m.group(1))
-            )
-        except ValueError:
-            continue
-
-        resto = texto_linea[m.end():]
-
-        mh = re.search(
-            r"(\d{1,2}):(\d{2})(?::\d{2})?",
-            resto
-        )
-
-        if not mh:
-            continue
-
-        hora_txt = (
-            f"{int(mh.group(1)):02d}:"
-            f"{int(mh.group(2)):02d}"
-        )
-
-        numericos = []
-
-        for _, tok in tokens.iterrows():
-
-            txt = tok["text"].replace(" ", "")
-
-            if re.fullmatch(r"[0-9][0-9.,]*", txt):
-
-                valor = normalizar_numero_ocr(txt)
-
-                if valor is not None:
-
-                    centro = (
-                        int(tok["left"]) +
-                        int(tok["width"]) / 2
-                    )
-
-                    numericos.append((
-                        abs(centro - x_um),
-                        valor
-                    ))
-
-        if not numericos:
-            continue
-
-        valor = min(
-            numericos,
-            key=lambda x: x[0]
-        )[1]
-
-        momento = datetime.combine(
-            dia,
-            datetime.strptime(
-                hora_txt,
-                "%H:%M"
-            ).time()
-        )
-
-        filas.append({
-            "Día de servicio": dia.isoformat(),
-            "Hora": hora_txt,
-            "Picks UM Open": int(valor),
-            "Fecha y hora": momento.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-        })
-
-    if not filas:
-        raise ValueError(
-            "No he podido reconocer filas. "
-            "Asegúrate de que la captura muestre "
-            "Route Departure Date y UM Open."
-        )
-
-    df = pd.DataFrame(filas)
-
-    df = df.drop_duplicates(
-        subset=["Fecha y hora"],
-        keep="last"
-    )
-
-    return df.sort_values(
-        "Fecha y hora"
-    ).reset_index(drop=True)
-
-
-def guardar_programacion_importada(df):
-
-    if df is None or df.empty:
-        return []
-
-    fechas = sorted(
-        df["Día de servicio"].unique().tolist()
-    )
-
-    ahora = datetime.now().strftime(
-        "%Y-%m-%d %H:%M:%S"
-    )
-
-    with closing(conectar()) as conn:
-        with conn:
-
-            for fecha in fechas:
-
-                conn.execute("""
-                    DELETE FROM programacion_horaria
-                    WHERE fecha_servicio=?
-                """, (fecha,))
-
-            for _, fila in df.iterrows():
-
-                conn.execute("""
-                    INSERT INTO programacion_horaria (
-                        fecha_hora,
-                        fecha_servicio,
-                        hora,
-                        picks_open,
-                        actualizado
-                    )
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(fecha_hora) DO UPDATE SET
-                        fecha_servicio=excluded.fecha_servicio,
-                        hora=excluded.hora,
-                        picks_open=excluded.picks_open,
-                        actualizado=excluded.actualizado
-                """, (
-                    fila["Fecha y hora"],
-                    fila["Día de servicio"],
-                    fila["Hora"],
-                    int(fila["Picks UM Open"]),
-                    ahora
-                ))
-
-            totales = (
-                df.groupby("Día de servicio")["Picks UM Open"]
-                .sum()
-                .to_dict()
-            )
-
-            for fecha, total in totales.items():
-
-                conn.execute("""
-                    INSERT INTO servicios (fecha, picks)
-                    VALUES (?, ?)
-                    ON CONFLICT(fecha)
-                    DO UPDATE SET picks=excluded.picks
-                """, (fecha, int(total)))
-
-    obtener_todos_los_servicios.clear()
-
-    return fechas
-
-
-def obtener_programacion_horaria():
-
-    with closing(conectar()) as conn:
-
-        filas = conn.execute("""
-            SELECT fecha_hora, fecha_servicio,
-                   hora, picks_open, actualizado
-            FROM programacion_horaria
-            ORDER BY fecha_hora
-        """).fetchall()
-
-    return pd.DataFrame(
-        filas,
-        columns=[
-            "Fecha y hora",
-            "Día de servicio",
-            "Hora",
-            "Picks UM Open",
-            "Actualizado"
-        ]
-    )
 
 
 # ==========================================================
@@ -717,15 +397,8 @@ def dentro_del_paron_semanal(momento):
 def siguiente_reapertura(momento):
 
     dias_hasta_domingo = (6 - momento.weekday()) % 7
-
-    domingo = momento.date() + timedelta(
-        days=dias_hasta_domingo
-    )
-
-    reapertura = datetime.combine(
-        domingo,
-        time(22, 0)
-    )
+    domingo = momento.date() + timedelta(days=dias_hasta_domingo)
+    reapertura = datetime.combine(domingo, time(22, 0))
 
     if reapertura <= momento:
         reapertura += timedelta(days=7)
@@ -840,7 +513,9 @@ def calcular_planificacion(
                 "Origen": origen
             }
 
-    # Filtrar ajustes anteriores a la fecha seleccionada.
+    # ------------------------------------------------------
+    # FILTRAR LOS AJUSTES ANTERIORES A LA FECHA SELECCIONADA
+    # ------------------------------------------------------
 
     ajustes_validos = {}
 
@@ -852,7 +527,9 @@ def calcular_planificacion(
 
             ajustes_validos[(hora_txt, servicio_txt)] = pendientes
 
-    # Recuperar filas congeladas.
+    # ------------------------------------------------------
+    # RECUPERAR FILAS CONGELADAS DE LA PLANIFICACIÓN
+    # ------------------------------------------------------
 
     congelados_validos = []
 
@@ -870,7 +547,9 @@ def calcular_planificacion(
                 origen
             ))
 
-    # Identificar el último ajuste manual.
+    # ------------------------------------------------------
+    # IDENTIFICAR EL ÚLTIMO MANUAL DE ESTA SECUENCIA
+    # ------------------------------------------------------
 
     ancla = None
 
@@ -892,7 +571,9 @@ def calcular_planificacion(
             ajustes_validos[clave_ancla]
         )
 
-    # Recuperar filas congeladas anteriores al ancla.
+    # ------------------------------------------------------
+    # RECUPERAR LAS FILAS CONGELADAS ANTERIORES AL ANCLA
+    # ------------------------------------------------------
 
     if ancla:
 
@@ -921,8 +602,12 @@ def calcular_planificacion(
                     origen
                 )
 
-    # Punto de partida.
+    # ------------------------------------------------------
+    # PUNTO DE PARTIDA
+    # ------------------------------------------------------
 
+    # Un ajuste manual solo puede ser el punto de partida
+    # si pertenece al mismo día de servicio seleccionado.
     if (
         ancla
         and ancla[1] == servicio_inicial
@@ -949,7 +634,9 @@ def calcular_planificacion(
 
         iniciado = False
 
-    # Motor de cálculo.
+    # ------------------------------------------------------
+    # MOTOR DE CÁLCULO
+    # ------------------------------------------------------
 
     eventos = 0
     limite_eventos = 20000
@@ -959,7 +646,6 @@ def calcular_planificacion(
         eventos += 1
 
         # Parón semanal: sábado 22:00 -> domingo 22:00.
-
         if dentro_del_paron_semanal(cursor):
 
             cursor = siguiente_reapertura(cursor)
@@ -1037,7 +723,9 @@ def calcular_planificacion(
 
         cursor = siguiente
 
-        # Fin del servicio.
+        # --------------------------------------------------
+        # FIN DEL SERVICIO
+        # --------------------------------------------------
 
         if saldo <= 0.000001:
 
@@ -1088,7 +776,9 @@ def calcular_planificacion(
                 origen
             )
 
-    # Tabla final.
+    # ------------------------------------------------------
+    # TABLA FINAL
+    # ------------------------------------------------------
 
     df = pd.DataFrame(
         list(registros.values()),
@@ -1130,6 +820,7 @@ if "productividad" not in st.session_state:
     )
 
 if "servicio_inicial" not in st.session_state:
+
     st.session_state.servicio_inicial = date.today().isoformat()
 
 
@@ -1142,253 +833,39 @@ st.markdown("""
 .stApp {
     background-color:#f3f5f9;
 }
+
 h1,h2,h3 {
     color:#17243a;
 }
+
 .block-container {
     padding-top:2rem;
 }
+
 [data-testid="stSidebar"] {
     min-width:280px;
 }
+
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
     gap:.35rem;
 }
+
 [data-testid="stSidebar"] [data-testid="stExpander"] {
     margin-top:0!important;
     margin-bottom:0!important;
     border:none!important;
 }
+
 [data-testid="stSidebar"] [data-testid="stExpander"] summary {
     padding-top:7px!important;
     padding-bottom:7px!important;
 }
+
 [data-testid="stSidebar"] .stMarkdown {
     margin-bottom:0!important;
 }
 </style>
 """, unsafe_allow_html=True)
-
-
-# ==========================================================
-# IMPORTAR PROGRAMACIÓN DESDE CAPTURA
-# ==========================================================
-
-st.header("📷 Importar programación horaria")
-
-st.caption(
-    "Sube una captura de la pantalla del sistema automático. "
-    "Se leerán Route Departure Date y UM Open. "
-    "Revisa los datos antes de guardarlos."
-)
-
-archivo_captura = st.file_uploader(
-    "Seleccionar captura de pantalla",
-    type=["png", "jpg", "jpeg", "webp"],
-    key="captura_programacion"
-)
-
-if archivo_captura is not None:
-
-    col_img, col_ocr = st.columns([1, 1])
-
-    with col_img:
-
-        st.image(
-            archivo_captura,
-            caption="Captura seleccionada",
-            use_container_width=True
-        )
-
-    with col_ocr:
-
-        if st.button(
-            "🔎 Leer captura",
-            type="primary",
-            key="leer_captura"
-        ):
-
-            try:
-
-                archivo_captura.seek(0)
-
-                reconocidos = extraer_programacion_captura(
-                    archivo_captura
-                )
-
-                st.session_state[
-                    "programacion_reconocida"
-                ] = reconocidos
-
-                st.success(
-                    f"He reconocido {len(reconocidos)} franjas horarias."
-                )
-
-            except Exception as error:
-
-                st.error(
-                    f"No se ha podido leer la captura: {error}"
-                )
-
-
-if "programacion_reconocida" in st.session_state:
-
-    st.markdown("#### Revisa los datos reconocidos")
-
-    st.info(
-        "Puedes corregir cualquier valor antes de confirmar. "
-        "Al guardar, se reemplazarán las franjas de los días "
-        "que aparecen aquí; los días que no aparecen "
-        "permanecerán intactos."
-    )
-
-    vista_importacion = st.session_state[
-        "programacion_reconocida"
-    ].copy()
-
-    editada = st.data_editor(
-        vista_importacion,
-        use_container_width=True,
-        hide_index=True,
-        key="editor_programacion_importada",
-        disabled=["Fecha y hora"],
-        column_config={
-            "Día de servicio": st.column_config.TextColumn(
-                "Día de servicio",
-                disabled=True
-            ),
-            "Hora": st.column_config.TextColumn(
-                "Hora",
-                disabled=True
-            ),
-            "Picks UM Open": st.column_config.NumberColumn(
-                "Picks UM Open",
-                min_value=0,
-                max_value=1000000,
-                step=1,
-                format="%d"
-            ),
-            "Fecha y hora": st.column_config.TextColumn(
-                "Fecha y hora",
-                disabled=True
-            )
-        }
-    )
-
-    resumen_importacion = (
-        editada.groupby(
-            "Día de servicio",
-            as_index=False
-        )["Picks UM Open"]
-        .sum()
-        .rename(columns={
-            "Picks UM Open": "Total picks del servicio"
-        })
-    )
-
-    st.markdown("**Totales diarios que se actualizarán**")
-
-    st.dataframe(
-        resumen_importacion,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    col_guardar, col_cancelar = st.columns([1, 1])
-
-    with col_guardar:
-
-        if st.button(
-            "✅ Confirmar e importar",
-            type="primary",
-            key="confirmar_importacion"
-        ):
-
-            try:
-
-                editada = editada.copy()
-
-                editada["Picks UM Open"] = pd.to_numeric(
-                    editada["Picks UM Open"],
-                    errors="raise"
-                ).fillna(0).clip(lower=0).astype(int)
-
-                fechas_importadas = guardar_programacion_importada(
-                    editada
-                )
-
-                # Actualizar controles manuales del lateral.
-
-                for fecha in fechas_importadas:
-
-                    clave = f"servicio_{fecha}"
-
-                    if clave in st.session_state:
-
-                        total = int(
-                            editada.loc[
-                                editada["Día de servicio"] == fecha,
-                                "Picks UM Open"
-                            ].sum()
-                        )
-
-                        st.session_state[clave] = total
-
-                st.session_state.version_tabla += 1
-
-                del st.session_state[
-                    "programacion_reconocida"
-                ]
-
-                st.success(
-                    "Importación completada. Se actualizaron "
-                    f"{len(fechas_importadas)} días de servicio."
-                )
-
-                st.rerun()
-
-            except Exception as error:
-
-                st.error(
-                    f"No se pudo guardar la importación: {error}"
-                )
-
-    with col_cancelar:
-
-        if st.button(
-            "Cancelar importación",
-            key="cancelar_importacion"
-        ):
-
-            del st.session_state[
-                "programacion_reconocida"
-            ]
-
-            st.rerun()
-
-
-with st.expander(
-    "📅 Ver programación horaria guardada",
-    expanded=False
-):
-
-    programacion_guardada = obtener_programacion_horaria()
-
-    if programacion_guardada.empty:
-
-        st.caption(
-            "Todavía no hay capturas importadas."
-        )
-
-    else:
-
-        st.dataframe(
-            programacion_guardada,
-            use_container_width=True,
-            hide_index=True
-        )
-
-st.divider()
 
 
 # ==========================================================
@@ -1426,9 +903,7 @@ with st.sidebar.expander(
     expanded=False
 ):
 
-    st.caption(
-        "Introduce los picks de cada fecha."
-    )
+    st.caption("Introduce los picks de cada fecha.")
 
     for dia in dias:
 
@@ -1530,16 +1005,12 @@ with col5:
 
     servicio_inicial = st.date_input(
         "Fecha de servicio inicial",
-        value=date.fromisoformat(
-            st.session_state.servicio_inicial
-        ),
+        value=date.fromisoformat(st.session_state.servicio_inicial),
         format="DD/MM/YYYY",
         key="selector_servicio_inicial"
     )
 
-    st.session_state.servicio_inicial = (
-        servicio_inicial.isoformat()
-    )
+    st.session_state.servicio_inicial = servicio_inicial.isoformat()
 
 
 # ==========================================================
@@ -1565,9 +1036,7 @@ if inicio >= final:
         "a la fecha y hora inicial."
     )
 
-elif obtener_servicio(
-    servicio_inicial.isoformat()
-) <= 0:
+elif obtener_servicio(servicio_inicial.isoformat()) <= 0:
 
     st.warning(
         f"No hay picks registrados para el día "
@@ -1666,21 +1135,16 @@ else:
             for valor in columna:
 
                 if isinstance(valor, str) and valor.startswith("+"):
-
                     estilos.append(
-                        "background-color:#e8f5e9;"
-                        "color:#246b35;font-weight:bold;"
+                        "background-color:#e8f5e9;color:#246b35;font-weight:bold;"
                     )
 
                 elif isinstance(valor, str) and valor.startswith("-"):
-
                     estilos.append(
-                        "background-color:#fdeaea;"
-                        "color:#a83232;font-weight:bold;"
+                        "background-color:#fdeaea;color:#a83232;font-weight:bold;"
                     )
 
                 else:
-
                     estilos.append("")
 
             return estilos
@@ -1738,19 +1202,13 @@ else:
                     "Servicio completado (%)",
                     format="%.1f%%",
                     width="small",
-                    help=(
-                        "Porcentaje completado respecto a "
-                        "los picks iniciales de ese servicio."
-                    )
+                    help="Porcentaje completado respecto a los picks iniciales de ese servicio."
                 ),
 
                 "Margen hasta las 20:00": st.column_config.TextColumn(
                     "Margen hasta las 20:00",
                     width="small",
-                    help=(
-                        "Tiempo de adelanto o retraso respecto "
-                        "a las 20:00 del día de servicio."
-                    )
+                    help="Tiempo de adelanto o retraso respecto a las 20:00 del día de servicio."
                 ),
 
                 "Estado": st.column_config.TextColumn(
@@ -1773,24 +1231,31 @@ else:
             margin-top:14px;
             font-size:14px;
         ">
+
           <span style="background:#dceeff;padding:4px 8px;">
             Inicio de servicio
           </span>
+
           <span style="background:#d9f2df;padding:4px 8px;">
             Fin de servicio
           </span>
+
           <span style="background:#e8f5e9;padding:4px 8px;">
             Adelanto
           </span>
+
           <span style="background:#fdeaea;padding:4px 8px;">
             Retraso
           </span>
+
           <span style="color:#d00000;font-weight:bold;">
             ✏️ Manual
           </span>
+
           <span>
             Automático
           </span>
+
         </div>
         """, unsafe_allow_html=True)
 
