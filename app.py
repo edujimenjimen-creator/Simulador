@@ -1402,7 +1402,7 @@ else:
     # ==========================================================
 
     st.divider()
-    st.subheader("📄 Resumen de preparación para compartir")
+    st.subheader("📄 Resumen de preparación")
 
     cierres_servicio = tabla[
         tabla["Estado"] == "Fin de servicio"
